@@ -1,0 +1,64 @@
+name: neural-markets
+
+x-backend: &backend
+  image: neural-markets-backend:local
+  build:
+    context: .
+    args:
+      MARKET_DATA_MODE: ${MARKET_DATA_MODE:-demo}
+  pull_policy: build
+  environment:
+    PGHOST: db
+    PGDATABASE: neural_markets
+    PGUSER: neural
+    PGPASSWORD: ${POSTGRES_PASSWORD:-neural-local-dev}
+    MARKET_DATA_MODE: ${MARKET_DATA_MODE:-demo}
+  volumes:
+    - ./data:/app/data
+    - ./models:/app/models:ro
+  depends_on:
+    db:
+      condition: service_healthy
+
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: neural_markets
+      POSTGRES_USER: neural
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-neural-local-dev}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U neural -d neural_markets"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+    restart: unless-stopped
+
+  api:
+    <<: *backend
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/health', timeout=4)"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 15s
+
+  worker:
+    <<: *backend
+    command: ["python", "forecast_job.py", "--watch"]
+    restart: unless-stopped
+
+  web:
+    build: ./frontend
+    ports:
+      - "${WEB_BIND:-127.0.0.1}:${WEB_PORT:-8080}:80"
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  postgres-data:

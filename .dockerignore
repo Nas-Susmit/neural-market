@@ -1,0 +1,10 @@
+.git
+.venv
+.venv-windows
+**/__pycache__
+*.zip
+frontend/node_modules
+frontend/dist
+data
+models
+.env
