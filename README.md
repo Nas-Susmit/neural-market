@@ -5,10 +5,10 @@ Neural Markets is a full-stack NSE research terminal for **45 companies across 1
 ## What you can do
 
 - **Market overview and stock research** cover gainers, losers, largest moves, sector breadth, history, RSI, watchlists, company news, and forecast previews for trained stocks.
-- **Home and market news** provide a top navigation bar, an IST clock, benchmark quotes, and day and week headline views.
+- **Home and market news** provide a featured research chart, expandable top navigation, an IST clock, benchmark quotes, and day and week headline views.
 - **Model performance** shows time-stamped forecasts, the previous-close baseline, actual closes when available, historical test metrics, and versioned training runs.
 - **Strategy Lab** lets you choose a date range, signal threshold, and trading costs, then inspect or export the equity curve, drawdown, trade log, and run settings.
-- **Mutual funds, Learn, and Calculators** cover NAV history, AMFI category flows, detailed financial education, and 17 calculators for budgeting, loans, investing, retirement, insurance, rental yield, and tax scenarios.
+- **Mutual funds, Learn, and Calculators** cover NAV history, AMFI category flows, learning tracks and checkpoints, and 17 financial calculators. Lesson progress and downloadable notes stay in the browser.
 
 ## Architecture
 
@@ -103,6 +103,12 @@ Generated snapshots, model weights, databases, logs, and environment values stay
 npm.cmd --prefix frontend run build
 docker compose config --quiet
 ```
+
+## Deployment safeguards
+
+The proxy limits request body sizes, rates, connection counts, and time spent waiting for requests. The API validates inputs and bounds concurrent model work and upstream data requests. Production responses set a Content Security Policy, clickjacking protection, and other security headers. Calculator responses through the proxy use `Cache-Control: no-store`.
+
+Compose binds the web service to loopback by default. Before exposing it publicly, terminate TLS at the hosting edge, set a unique PostgreSQL password, and configure trusted client IP forwarding and upstream traffic protection for that host. Keep the API and database ports private.
 
 ## License
 
