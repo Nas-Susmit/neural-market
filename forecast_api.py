@@ -1,14 +1,19 @@
 """Neural Markets JSON API for the research terminal."""
 
 import json
+from contextlib import contextmanager
 from datetime import date, datetime
 from functools import lru_cache
-from typing import Literal
+from math import isfinite
+from threading import BoundedSemaphore
+from typing import Annotated, Literal
 
 import pandas as pd
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import Body, FastAPI, HTTPException, Path, Query, Request
 from fastapi.encoders import jsonable_encoder
-from pydantic import BaseModel, Field
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, StringConstraints
 
 from src.backtesting.strategy import run_strategy
 from src.config import FACTORS, ROOT, SECTORS, SEQ_LEN
@@ -22,8 +27,29 @@ from src.models.ledger import history, transaction
 from src.utils.finance import annualized_return, future_value, loan_payment
 from src.utils.planning import calculate_plan
 
-app = FastAPI(title="Neural Markets Research API", version="2.0")
+app = FastAPI(title="Neural Markets Research API", version="2.0", max_body_size=16 * 1024)
 SYMBOLS = {symbol: sector for sector, stocks in SECTORS.items() for symbol in stocks}
+
+
+_computation_slots = BoundedSemaphore(2)
+_provider_slots = BoundedSemaphore(6)
+
+
+@contextmanager
+def work_slot(slots):
+    if not slots.acquire(blocking=False):
+        raise HTTPException(status_code=503, detail="This service is busy. Please try again shortly.",
+                            headers={"Retry-After": "5"})
+    try:
+        yield
+    finally:
+        slots.release()
+
+
+@app.exception_handler(RequestValidationError)
+async def handle_validation_error(_request: Request, exc: RequestValidationError):
+    errors = [{key: item[key] for key in ("loc", "msg", "type")} for item in exc.errors()]
+    return JSONResponse(status_code=422, content={"detail": errors})
 
 
 def stock(symbol):
@@ -72,23 +98,26 @@ def portfolio():
 def indices():
     if demo_mode():
         return [{"symbol": symbol, "name": name, "close": None} for symbol, name in INDICES.items()]
-    return index_quotes()
+    with work_slot(_provider_slots):
+        return index_quotes()
 
 
 @app.get("/v1/market/news")
 def market_news(period: Literal["today", "week"] = "today"):
     if demo_mode():
         return []
-    try:
-        return market_headlines(period)
-    except Exception as exc:
-        raise HTTPException(status_code=503, detail="Market headlines are temporarily unavailable") from exc
+    with work_slot(_provider_slots):
+        try:
+            return market_headlines(period)
+        except Exception as exc:
+            raise HTTPException(status_code=503, detail="Market headlines are temporarily unavailable") from exc
 
 
 @app.get("/v1/market")
 def market():
     if not demo_mode():
-        return market_quotes()
+        with work_slot(_provider_slots):
+            return market_quotes()
     rows = []
     for symbol, sector in SYMBOLS.items():
         try:
@@ -203,48 +232,50 @@ def preview(symbol: str):
     ticker = stock(symbol)
     prices, _ = load_prices(ticker)
     reference = float(prices.Close.iloc[-1])
-    if demo_mode():
-        xgb, sequence = synthetic_model(ticker)
-        rate = float(xgb.predict(sequence.reshape(1, -1))[0])
-        price = reference * (1 + rate / 100)
-        policy = "synthetic XGBoost"
-    else:
-        prefix, metadata = model_location(ticker)
-        policy = metadata.get("serving_policy", "ensemble") if metadata else "ensemble"
-        if policy == "last_close":
-            price = reference
+    with work_slot(_computation_slots):
+        if demo_mode():
+            xgb, sequence = synthetic_model(ticker)
+            rate = float(xgb.predict(sequence.reshape(1, -1))[0])
+            price = reference * (1 + rate / 100)
+            policy = "synthetic XGBoost"
         else:
-            try:
-                sequence, names = prepare_inputs(prices, ticker, metadata)
-                price = forecast_price(model_for(str(prefix), len(names)), sequence, reference, metadata)
-            except (OSError, ValueError) as exc:
-                raise HTTPException(status_code=422, detail="Forecast preview is unavailable") from exc
+            prefix, metadata = model_location(ticker)
+            policy = metadata.get("serving_policy", "ensemble") if metadata else "ensemble"
+            if policy == "last_close":
+                price = reference
+            else:
+                try:
+                    sequence, names = prepare_inputs(prices, ticker, metadata)
+                    price = forecast_price(model_for(str(prefix), len(names)), sequence, reference, metadata)
+                except (OSError, ValueError) as exc:
+                    raise HTTPException(status_code=422, detail="Forecast preview is unavailable") from exc
     return {"origin_session": str(prices.index[-1].date()), "price": price,
             "baseline": reference, "serving_policy": policy}
 
 
 @app.get("/v1/stocks/{symbol}/shap")
 def explanation(symbol: str):
-    from src.explainability.shap_explainer import contributions
-
     ticker = stock(symbol)
     prices, _ = load_prices(ticker)
-    if demo_mode():
-        from types import SimpleNamespace
-        xgb, sequence = synthetic_model(ticker)
-        return {"session": str(prices.index[-1].date()), "model_version": "synthetic-demo",
-                "unit": "percentage points",
-                "contributions": contributions(SimpleNamespace(xgb=xgb), sequence, FACTORS)}
-    prefix, metadata = model_location(ticker)
-    if metadata is None and not prefix.with_name(prefix.name + "_xgb.json").is_file():
-        raise HTTPException(status_code=422, detail="Explainability is available once this stock has been trained")
-    sequence, names = prepare_inputs(prices, ticker, metadata)
-    if len(sequence) < 30:
-        raise HTTPException(status_code=422, detail="Insufficient history for an explanation")
-    model = model_for(str(prefix), len(names))
-    return {"session": str(prices.index[-1].date()), "model_version": metadata["run"] if metadata else "bundled",
-            "unit": "percentage points" if metadata and metadata.get("target") == "return_pct" else "INR",
-            "contributions": contributions(model, sequence[None, :, :], names)}
+    with work_slot(_computation_slots):
+        from src.explainability.shap_explainer import contributions
+
+        if demo_mode():
+            from types import SimpleNamespace
+            xgb, sequence = synthetic_model(ticker)
+            return {"session": str(prices.index[-1].date()), "model_version": "synthetic-demo",
+                    "unit": "percentage points",
+                    "contributions": contributions(SimpleNamespace(xgb=xgb), sequence, FACTORS)}
+        prefix, metadata = model_location(ticker)
+        if metadata is None and not prefix.with_name(prefix.name + "_xgb.json").is_file():
+            raise HTTPException(status_code=422, detail="Explainability is available once this stock has been trained")
+        sequence, names = prepare_inputs(prices, ticker, metadata)
+        if len(sequence) < 30:
+            raise HTTPException(status_code=422, detail="Insufficient history for an explanation")
+        model = model_for(str(prefix), len(names))
+        return {"session": str(prices.index[-1].date()), "model_version": metadata["run"] if metadata else "bundled",
+                "unit": "percentage points" if metadata and metadata.get("target") == "return_pct" else "INR",
+                "contributions": contributions(model, sequence[None, :, :], names)}
 
 
 @app.get("/v1/stocks/{symbol}/news")
@@ -252,16 +283,19 @@ def headlines(symbol: str):
     ticker = stock(symbol)
     if demo_mode():
         return []
-    try:
-        return [{"published_at": published, "title": title, "publisher": publisher, "url": url}
-                for published, title, publisher, url in stock_news(ticker)
-                if url.startswith(("https://", "http://"))]
-    except Exception as exc:
-        raise HTTPException(status_code=503, detail="The news feed is unavailable") from exc
+    with work_slot(_provider_slots):
+        try:
+            return [{"published_at": published, "title": title, "publisher": publisher, "url": url}
+                    for published, title, publisher, url in stock_news(ticker)
+                    if url.startswith(("https://", "http://"))]
+        except Exception as exc:
+            raise HTTPException(status_code=503, detail="The news feed is unavailable") from exc
 
 
 class StrategyRequest(BaseModel):
-    symbol: str
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    symbol: str = Field(min_length=1, max_length=16)
     start: date
     end: date
     threshold_pct: float = Field(0.5, ge=-10, le=10)
@@ -274,11 +308,14 @@ def strategy(request: StrategyRequest):
     ticker = stock(request.symbol)
     if request.start > request.end:
         raise HTTPException(status_code=422, detail="Start must precede end")
-    try:
-        return run_strategy(ticker, request.start, request.end, request.threshold_pct, request.cost_bps,
-                            request.capital)
-    except (OSError, ValueError) as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    with work_slot(_computation_slots):
+        try:
+            return run_strategy(ticker, request.start, request.end, request.threshold_pct, request.cost_bps,
+                                request.capital)
+        except OSError as exc:
+            raise HTTPException(status_code=422, detail="Saved price data is unavailable for this stock") from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail="No usable strategy data in the requested range") from exc
 
 
 @app.get("/v1/funds")
@@ -286,16 +323,17 @@ def search_funds(q: str = Query(min_length=2, max_length=100)):
     if demo_mode():
         fund = {"code": 122639, "name": "Synthetic balanced fund (demo)"}
         return [fund] if q.strip().casefold() in fund["name"].casefold() or q.strip() == "122639" else []
-    try:
-        query = q.strip().casefold()
-        return [{"code": code, "name": name} for code, name in fund_catalog().items()
-                if query == str(code) or query in name.casefold()][:40] if query else []
-    except Exception as exc:
-        raise HTTPException(status_code=503, detail="The fund catalog is unavailable") from exc
+    with work_slot(_provider_slots):
+        try:
+            query = q.strip().casefold()
+            return [{"code": code, "name": name} for code, name in fund_catalog().items()
+                    if query == str(code) or query in name.casefold()][:40] if query else []
+        except Exception as exc:
+            raise HTTPException(status_code=503, detail="The fund catalog is unavailable") from exc
 
 
 @app.get("/v1/funds/nav/{code}")
-def nav_history(code: int):
+def nav_history(code: Annotated[int, Path(ge=1, le=9_999_999)]):
     if demo_mode():
         if code != 122639:
             raise HTTPException(status_code=404, detail="Unknown demo fund")
@@ -303,11 +341,12 @@ def nav_history(code: int):
         nav = (close / close.iloc[0] * 10).rename("NAV").to_frame()
         return {"scheme": {"scheme_name": "Synthetic balanced fund (demo)",
                            "scheme_category": "Demonstration data"}, "nav": records(nav)}
-    try:
-        meta, nav = fund_history(code)
-        return {"scheme": meta, "nav": records(nav.to_frame())}
-    except Exception as exc:
-        raise HTTPException(status_code=503, detail="NAV is unavailable for this scheme") from exc
+    with work_slot(_provider_slots):
+        try:
+            meta, nav = fund_history(code)
+            return {"scheme": meta, "nav": records(nav.to_frame())}
+        except Exception as exc:
+            raise HTTPException(status_code=503, detail="NAV is unavailable for this scheme") from exc
 
 
 @app.get("/v1/funds/flows")
@@ -315,14 +354,17 @@ def flows():
     if demo_mode():
         return {"period": "Illustrative monthly flows", "source": "https://www.amfiindia.com/research-information/amfi-monthly",
                 "categories": [{"Category": "Demo category", "Subscriptions": 350, "Redemptions": 225, "Net flows": 125}]}
-    try:
-        period, url, report = monthly_flows()
-        return {"period": period, "source": url, "categories": report.to_dict(orient="records")}
-    except Exception as exc:
-        raise HTTPException(status_code=503, detail="AMFI flows are unavailable") from exc
+    with work_slot(_provider_slots):
+        try:
+            period, url, report = monthly_flows()
+            return {"period": period, "source": url, "categories": report.to_dict(orient="records")}
+        except Exception as exc:
+            raise HTTPException(status_code=503, detail="AMFI flows are unavailable") from exc
 
 
 class CalculatorRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
     principal: float = Field(10000, ge=0, le=1e12)
     monthly: float = Field(5000, ge=0, le=1e12)
     annual_rate: float = Field(8, ge=-99, le=100)
@@ -340,14 +382,22 @@ def calculate(kind: str, values: CalculatorRequest):
     if kind == "loan" and rate >= 0:
         payment = loan_payment(values.principal, rate, values.months)
         return {"Monthly payment": payment, "Total interest": payment * values.months - values.principal}
-    if kind == "cagr" and values.principal > 0:
+    if kind == "cagr" and values.principal >= 0.01:
         return {"Annualized return (%)": 100 * annualized_return(values.principal, values.end_value, values.years)}
     raise HTTPException(status_code=422, detail="Check the calculator and input ranges")
 
 
+PlanningInputs = dict[Annotated[str, StringConstraints(max_length=40)], FiniteFloat]
+
+
 @app.post("/v1/planning/{kind}")
-def planning(kind: str, inputs: dict[str, float]):
+def planning(kind: str, inputs: Annotated[PlanningInputs, Body(max_length=12)]):
     try:
-        return calculate_plan(kind, inputs)
+        result = calculate_plan(kind, inputs)
+        if not all(isfinite(item["value"]) for item in result):
+            raise ValueError("The result is outside the supported numeric range")
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except ArithmeticError as exc:
+        raise HTTPException(status_code=422, detail="The result is outside the supported numeric range") from exc
+    return result

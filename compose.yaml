@@ -7,11 +7,14 @@ x-backend: &backend
     args:
       MARKET_DATA_MODE: ${MARKET_DATA_MODE:-research}
   pull_policy: build
+  security_opt:
+    - no-new-privileges:true
   environment:
     PGHOST: db
     PGDATABASE: neural_markets
     PGUSER: neural
     PGPASSWORD: ${POSTGRES_PASSWORD:-neural-local-dev}
+    PGOPTIONS: "-c statement_timeout=10000 -c idle_in_transaction_session_timeout=15000"
     MARKET_DATA_MODE: ${MARKET_DATA_MODE:-research}
   volumes:
     - ./data:/app/data
@@ -23,6 +26,8 @@ x-backend: &backend
 services:
   db:
     image: postgres:17-alpine
+    security_opt:
+      - no-new-privileges:true
     environment:
       POSTGRES_DB: neural_markets
       POSTGRES_USER: neural
@@ -38,6 +43,7 @@ services:
 
   api:
     <<: *backend
+    command: ["python", "-m", "uvicorn", "forecast_api:app", "--host", "0.0.0.0", "--port", "8000", "--limit-concurrency", "32", "--no-server-header"]
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/health', timeout=4)"]
@@ -53,6 +59,8 @@ services:
 
   web:
     build: ./frontend
+    security_opt:
+      - no-new-privileges:true
     ports:
       - "${WEB_BIND:-127.0.0.1}:${WEB_PORT:-8080}:80"
     depends_on:
