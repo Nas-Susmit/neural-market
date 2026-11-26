@@ -28,6 +28,7 @@ Install 64-bit Python 3.13 and Node.js 24. From Command Prompt in the repository
 
 ```cmd
 py -3.13 -m venv .venv-windows
+.venv-windows\Scripts\python.exe -m pip install --upgrade "pip>=26.2.2"
 .venv-windows\Scripts\python.exe -m pip install -r requirements.txt
 npm.cmd --prefix frontend ci
 ```
