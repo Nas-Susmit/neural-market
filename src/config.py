@@ -16,7 +16,23 @@ NEW_SECTORS = {
     "Telecom": ["BHARTIARTL"],
     "Metals": ["TATASTEEL"],
 }
-SECTORS = {**CORE_SECTORS, **NEW_SECTORS}
+EXPANDED_SECTORS = {
+    "IT": ["TECHM"],
+    "Energy": ["NTPC", "IOC"],
+    "Chemicals": ["SRF"],
+    "Banking": ["AXISBANK", "KOTAKBANK", "INDUSINDBK"],
+    "Pharma": ["CIPLA", "DIVISLAB"],
+    "Automotive": ["EICHERMOT", "HEROMOTOCO", "BAJAJ-AUTO"],
+    "Consumer goods": ["NESTLEIND", "BRITANNIA"],
+    "Telecom": ["INDUSTOWER"],
+    "Metals": ["JSWSTEEL", "HINDALCO"],
+    "Financial services": ["BAJFINANCE", "BAJAJFINSV", "SBILIFE"],
+    "Infrastructure": ["LT", "ULTRACEMCO", "GRASIM"],
+    "Real estate": ["DLF", "GODREJPROP"],
+}
+SECTORS = {sector: stocks + EXPANDED_SECTORS.get(sector, [])
+           for sector, stocks in {**CORE_SECTORS, **NEW_SECTORS}.items()}
+SECTORS.update({sector: stocks for sector, stocks in EXPANDED_SECTORS.items() if sector not in SECTORS})
 PORTFOLIO_STOCKS = [symbol for group in CORE_SECTORS.values() for symbol in group]
 SEQ_LEN = 30
 FEATURES = [

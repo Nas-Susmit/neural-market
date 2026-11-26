@@ -1,7 +1,9 @@
 """Public market research feeds for fund NAVs, subscriptions and headlines."""
 
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from functools import lru_cache
+from time import time
 from email.utils import parsedate_to_datetime
 from io import BytesIO
 from xml.etree import ElementTree
@@ -45,6 +47,47 @@ def fund_history(code):
     return payload["meta"], nav
 
 
+def google_news(query):
+    response = get("https://news.google.com/rss/search",
+                   params={"q": query, "hl": "en-IN", "gl": "IN", "ceid": "IN:en"})
+    articles = []
+    for item in ElementTree.fromstring(response.content).findall("./channel/item"):
+        stamp, title, link = (item.findtext(key) for key in ("pubDate", "title", "link"))
+        if stamp and title and link and link.startswith(("https://", "http://")):
+            articles.append((parsedate_to_datetime(stamp), title, item.findtext("source") or "Google News", link))
+    return articles
+
+
+@lru_cache(maxsize=6)
+def _market_headlines(period, refresh_bucket):
+    from src.data_pipeline.downloader import IST
+
+    now = datetime.now(IST)
+    if period == "today":
+        start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        lookback = "when:2d"
+    else:
+        start = now - timedelta(days=7)
+        lookback = "when:7d"
+    stories = google_news(f'(Nifty OR Sensex OR "Indian stock market" OR "NSE India") {lookback}')
+    seen = set()
+    result = []
+    for date, title, publisher, url in stories:
+        if not start <= date.astimezone(IST) <= now:
+            continue
+        headline = title.removesuffix(f" - {publisher}").strip()
+        key = re.sub(r"[^a-z0-9]+", " ", headline.casefold()).strip()
+        if key in seen:
+            continue
+        seen.add(key)
+        result.append({"title": headline, "publisher": publisher, "published_at": date, "url": url})
+    return result[:20]
+
+
+def market_headlines(period):
+    return _market_headlines(period, int(time() // 600))
+
+
 def stock_news(symbol):
     try:
         items = yf.Ticker(f"{symbol}.NS").get_news(count=10, tab="news")
@@ -64,12 +107,7 @@ def stock_news(symbol):
     if not stories:
         company = NEWS_NAMES.get(symbol, symbol)
         query = f'"{company}" stock when:30d'
-        response = get("https://news.google.com/rss/search",
-                       params={"q": query, "hl": "en-IN", "gl": "IN", "ceid": "IN:en"})
-        for item in ElementTree.fromstring(response.content).findall("./channel/item"):
-            date, title, link = (item.findtext(key) for key in ("pubDate", "title", "link"))
-            if date and title and link:
-                stories.append((parsedate_to_datetime(date), title, item.findtext("source") or "Google News", link))
+        stories = google_news(query)
     return sorted(stories, key=lambda article: article[0], reverse=True)[:10]
 
 

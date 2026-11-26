@@ -3,6 +3,7 @@
 import json
 from datetime import date, datetime
 from functools import lru_cache
+from typing import Literal
 
 import pandas as pd
 from fastapi import FastAPI, HTTPException, Query
@@ -14,10 +15,12 @@ from src.config import FACTORS, ROOT, SECTORS, SEQ_LEN
 from src.data_pipeline.demo import demo_mode, demo_prices
 from src.data_pipeline.downloader import IST, load_snapshot
 from src.data_pipeline.preprocessor import create_features
-from src.data_pipeline.research import fund_catalog, fund_history, monthly_flows, stock_news
+from src.data_pipeline.quotes import INDICES, index_quotes, market_quotes
+from src.data_pipeline.research import fund_catalog, fund_history, market_headlines, monthly_flows, stock_news
 from src.models.inference import forecast_price, load_model, model_location, prepare_inputs
 from src.models.ledger import history, transaction
 from src.utils.finance import annualized_return, future_value, loan_payment
+from src.utils.planning import calculate_plan
 
 app = FastAPI(title="Neural Markets Research API", version="2.0")
 SYMBOLS = {symbol: sector for sector, stocks in SECTORS.items() for symbol in stocks}
@@ -65,8 +68,27 @@ def portfolio():
     return pd.read_csv(path).to_dict(orient="records")
 
 
+@app.get("/v1/indices")
+def indices():
+    if demo_mode():
+        return [{"symbol": symbol, "name": name, "close": None} for symbol, name in INDICES.items()]
+    return index_quotes()
+
+
+@app.get("/v1/market/news")
+def market_news(period: Literal["today", "week"] = "today"):
+    if demo_mode():
+        return []
+    try:
+        return market_headlines(period)
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="Market headlines are temporarily unavailable") from exc
+
+
 @app.get("/v1/market")
 def market():
+    if not demo_mode():
+        return market_quotes()
     rows = []
     for symbol, sector in SYMBOLS.items():
         try:
@@ -214,6 +236,8 @@ def explanation(symbol: str):
                 "unit": "percentage points",
                 "contributions": contributions(SimpleNamespace(xgb=xgb), sequence, FACTORS)}
     prefix, metadata = model_location(ticker)
+    if metadata is None and not prefix.with_name(prefix.name + "_xgb.json").is_file():
+        raise HTTPException(status_code=422, detail="Explainability is available once this stock has been trained")
     sequence, names = prepare_inputs(prices, ticker, metadata)
     if len(sequence) < 30:
         raise HTTPException(status_code=422, detail="Insufficient history for an explanation")
@@ -319,3 +343,11 @@ def calculate(kind: str, values: CalculatorRequest):
     if kind == "cagr" and values.principal > 0:
         return {"Annualized return (%)": 100 * annualized_return(values.principal, values.end_value, values.years)}
     raise HTTPException(status_code=422, detail="Check the calculator and input ranges")
+
+
+@app.post("/v1/planning/{kind}")
+def planning(kind: str, inputs: dict[str, float]):
+    try:
+        return calculate_plan(kind, inputs)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc

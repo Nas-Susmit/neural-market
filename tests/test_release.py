@@ -17,8 +17,8 @@ class ReleaseTests(unittest.TestCase):
     def test_demo_api_exposes_entire_universe_without_private_data(self):
         with patch.dict(os.environ, {"MARKET_DATA_MODE": "demo"}):
             rows = market()
-            self.assertEqual(len(rows), 20)
-            self.assertEqual(len({row["sector"] for row in rows}), 9)
+            self.assertEqual(len(rows), 45)
+            self.assertEqual(len({row["sector"] for row in rows}), 12)
             self.assertEqual(len(research("M&M", 30)["prices"]), 30)
             self.assertEqual(forecasts("M&M")["forecasts"], [])
             self.assertGreater(len(nav_history(122639)["nav"]), 100)

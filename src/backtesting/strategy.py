@@ -28,10 +28,8 @@ def run_strategy(symbol, start, end, threshold_pct, cost_bps, capital):
     else:
         raw = (ROOT / "data" / "historical" / f"{symbol}.csv").read_bytes()
         _, metadata = model_location(symbol)
-        if metadata is None:
-            raise ValueError("The stock requires a versioned model feature schema")
-        columns = tuple(metadata["features"])
-        version = metadata["run"]
+        columns = tuple(metadata["features"] if metadata else FACTORS)
+        version = metadata["run"] if metadata else "rolling-xgboost-default-schema"
     signals = snapshot_signals(raw, columns)
     result = simulate_signals(signals.loc[str(start):str(end)], threshold_pct, cost_bps / 10000, capital)
     stats = summarize_backtest(result)

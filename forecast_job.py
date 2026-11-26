@@ -22,12 +22,12 @@ def run(symbol):
     scored = settle(symbol, prices.Close, observed_at)
     origin = prices.index[-1].date()
     if origin != observed_at.date() or observed_at.time() < time(15, 30):
-        return False, f"Scored {scored}. Waiting for today's completed session to issue."
+        return "waiting", f"Scored {scored}. Waiting for today's completed session to issue."
     if any(row["origin_session"] == origin.isoformat() for row in history(symbol)):
-        return True, f"Scored {scored}. Today's forecast is already recorded."
+        return "recorded", f"Scored {scored}. Today's forecast is already recorded."
     prefix, metadata = model_location(symbol)
     if metadata is None:
-        raise ValueError("A versioned model is required")
+        return "prices only", f"Scored {scored}. Daily prices refreshed. Forecast model pending training."
     sequence, columns = prepare_inputs(prices, symbol, metadata)
     close = float(prices.Close.iloc[-1])
     policy = metadata.get("serving_policy", "ensemble")
@@ -38,7 +38,7 @@ def run(symbol):
         prediction = forecast_price(model, sequence, close, metadata)
     digest = hashlib.sha256(sequence.astype("<f8").tobytes()).hexdigest()
     issued = issue(symbol, origin, datetime.now(IST), metadata["run"], digest, prediction, close, serving_policy=policy)
-    return True, f"Scored {scored}. Forecast {'issued' if issued else 'already recorded'}."
+    return "recorded", f"Scored {scored}. Forecast {'issued' if issued else 'already recorded'}."
 
 
 def report_cycle(statuses):
@@ -72,10 +72,10 @@ def main():
                 if completed.get(symbol) == now.date():
                     continue
                 try:
-                    done, message = run(symbol)
-                    if done:
+                    state, message = run(symbol)
+                    if state != "waiting":
                         completed[symbol] = now.date()
-                    statuses[symbol] = {"state": "recorded" if done else "waiting", "message": message}
+                    statuses[symbol] = {"state": state, "message": message}
                     print(f"{symbol}: {message}", flush=True)
                 except Exception as exc:
                     failed = True
