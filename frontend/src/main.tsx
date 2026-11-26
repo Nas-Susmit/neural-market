@@ -3,8 +3,9 @@ import { createRoot } from "react-dom/client";
 import Chart from "chart.js/auto";
 import type { Plugin } from "chart.js";
 import "./style.css";
+import { lessons, planningTools } from "./learning";
 
-type Quote = {symbol: string; sector: string; close: number | null; change?: number; session?: string; fetched_at?: string};
+type Quote = {symbol: string; sector: string; close: number | null; change?: number; session?: string; fetched_at?: string; provisional?: boolean};
 type Bar = {date: string; Close: number; Volume: number; RSI: number | null; SMA_20: number | null};
 type Forecast = {origin_session: string; issued_at: string; target_session: string | null; model_version: string; serving_policy?: string; forecast: number; baseline: number; actual: number | null};
 type Equity = {date: string; Strategy: number; "Buy and hold": number; drawdown?: number; entered: boolean; signal_pct?: number; open?: number; close?: number};
@@ -33,16 +34,23 @@ async function api<T>(path: string, signal?: AbortSignal, body?: unknown): Promi
   return response.json() as Promise<T>;
 }
 
-function useData<T>(path: string | null) {
+function useData<T>(path: string | null, refreshMs = 0) {
   const [state, setState] = useState<{path:string|null;data?:T;error?:string}>({path:null});
   useEffect(() => {
     if (!path) return;
     const controller = new AbortController();
-    api<T>(path,controller.signal).then(data => setState({path,data})).catch(error => {
-      if (!controller.signal.aborted) setState({path,error:error.message});
+    const load = () => api<T>(path,controller.signal).then(data => setState({path,data})).catch(error => {
+      if (!controller.signal.aborted) {
+        setState(previous => previous.path === path && previous.data ? previous : {path,error:error.message});
+      }
     });
-    return () => controller.abort();
-  }, [path]);
+    void load();
+    const timer = refreshMs ? window.setInterval(load, refreshMs) : undefined;
+    return () => {
+      controller.abort();
+      if (timer !== undefined) window.clearInterval(timer);
+    };
+  }, [path, refreshMs]);
   return state.path === path ? state : {path};
 }
 
@@ -112,13 +120,54 @@ function download(name:string, payload:unknown) {
   setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
 
+function MarketPulse({quotes,onOpen}:{quotes:Quote[];onOpen:(s:string)=>void}) {
+  const session=quotes.filter(row=>row.change!=null).map(row=>row.session??"").sort().at(-1);
+  const daily=quotes.filter((row):row is Quote & {change:number} => row.session===session && row.change!=null);
+  const up=daily.filter(row=>row.change>0).sort((a,b)=>b.change-a.change);
+  const down=daily.filter(row=>row.change<0).sort((a,b)=>a.change-b.change);
+  const movers=[...daily].sort((a,b)=>Math.abs(b.change)-Math.abs(a.change));
+  const bySector = new Map<string, number[]>();
+  for (const row of daily) {
+    const values=bySector.get(row.sector)??[];
+    values.push(row.change);
+    bySector.set(row.sector,values);
+  }
+  const sectors=[...bySector.entries()].map(([name,changes])=>({
+    name,coverage:changes.length,total:quotes.filter(row=>row.sector===name).length,
+    gainers:changes.filter(value=>value>0).length,losers:changes.filter(value=>value<0).length,
+    average:changes.reduce((a,b)=>a+b,0)/changes.length,
+  })).filter(row=>row.coverage>=Math.ceil(row.total/2)).sort((a,b)=>b.average-a.average);
+  const leading=sectors[0];
+  const lagging=sectors.at(-1);
+  const provisional=daily.some(row=>row.provisional);
+  const moversGroups=[["Biggest moves",movers],["Top gainers",up],["Top losers",down]] as const;
+  if (!daily.length) return <Message pending="Session rankings will appear when valid prices arrive."/>;
+  return <>
+    <p className="muted session-note">Session {session} · {provisional?"Latest available intraday marks":"Latest reported session levels"} · {daily.length} of {quotes.length} stocks included. Yahoo Finance marks may be delayed.</p>
+    <div className="metrics">
+      <Metric name="Market breadth" value={up.length>down.length?"Bullish":down.length>up.length?"Bearish":"Balanced"} detail={up.length+" advancing / "+down.length+" declining / "+(daily.length-up.length-down.length)+" flat"}/>
+      <Metric name="Leading sector" value={leading?.name??"—"} detail={leading?pct(leading.average)+" equal-weight move":undefined}/>
+      <Metric name="Lagging sector" value={lagging?.name??"—"} detail={lagging?pct(lagging.average)+" equal-weight move":undefined}/>
+    </div>
+    <div className="market-ranks">{moversGroups.map(([name,rows])=><section className="panel section" key={name}><h2>{name}</h2>
+      {rows.length?<ol className="rank-list">{rows.slice(0,5).map(row=><li key={row.symbol}>
+        <button className="link" onClick={()=>onOpen(row.symbol)}>{row.symbol}</button>
+        <span className={row.change>=0?"positive":"negative"}>{pct(row.change)}</span>
+      </li>)}</ol>:<p className="muted">No stocks in this group.</p>}</section>)}</div>
+    {sectors.length>0&&<section className="panel section"><h2>Sector trends</h2>
+      <p className="muted">Equal-weight moves for tracked stocks. Each sector shown has data for at least half of its tracked companies.</p>
+      <div className="table-scroll"><table><thead><tr><th>Sector</th><th>Average move</th><th>Advancers</th><th>Decliners</th><th>Coverage</th></tr></thead>
+      <tbody>{sectors.map(row=><tr key={row.name}><td>{row.name}</td><td className={row.average>=0?"positive":"negative"}>{pct(row.average)}</td><td>{row.gainers}</td><td>{row.losers}</td><td>{row.coverage} / {row.total}</td></tr>)}</tbody></table></div>
+    </section>}
+  </>;
+}
+
 function Market({quotes,favorites,onOpen,onFavorite}:{quotes:Quote[];favorites:string[];onOpen:(s:string)=>void;onFavorite:(s:string)=>void}) {
   const [query,setQuery]=useState("");
   const [sector,setSector]=useState("All sectors");
   const [only,setOnly]=useState(false);
   const [compare,setCompare]=useState<string[]>([]);
   const sectors=[...new Set(quotes.map(q=>q.sector))];
-  const portfolio=useData<{stock:string;weight:number}[]>("/portfolio");
   const visible=quotes.filter(q=>(!only||favorites.includes(q.symbol))&&(sector==="All sectors"||q.sector===sector)&&q.symbol.toLowerCase().includes(query.toLowerCase()));
   const first=useData<Research>(compare[0]?"/stocks/"+encodeURIComponent(compare[0])+"?sessions=120":null);
   const second=useData<Research>(compare[1]?"/stocks/"+encodeURIComponent(compare[1])+"?sessions=120":null);
@@ -128,15 +177,16 @@ function Market({quotes,favorites,onOpen,onFavorite}:{quotes:Quote[];favorites:s
 
   return <>
     <Heading title="Market overview" desc="Explore NSE price history, compare companies, and keep a watchlist."/>
-    <div className="metrics"><Metric name="Tracked stocks" value={String(quotes.length)}/><Metric name="Sectors" value={String(sectors.length)}/><Metric name="Watchlist" value={String(favorites.length)}/><Metric name="Latest saved session" value={quotes.map(q=>q.session??"").sort().at(-1)||"—"}/></div>
+    <div className="metrics"><Metric name="Tracked stocks" value={String(quotes.length)}/><Metric name="Sectors" value={String(sectors.length)}/><Metric name="Watchlist" value={String(favorites.length)}/><Metric name="Latest session" value={quotes.map(q=>q.session??"").sort().at(-1)||"—"}/></div>
+    <MarketPulse quotes={quotes} onOpen={onOpen}/>
     <section className="panel section">
       <div className="section-head"><h2>Stock universe</h2><div className="controls">
         <input aria-label="Search symbol" placeholder="Search symbol" value={query} onChange={e=>setQuery(e.target.value)}/>
         <select aria-label="Filter by sector" value={sector} onChange={e=>setSector(e.target.value)}>{["All sectors",...sectors].map(s=><option key={s}>{s}</option>)}</select>
         <button className={only?"active":""} onClick={()=>setOnly(!only)} aria-pressed={only}>Watchlist</button>
       </div></div>
-      <div className="table-scroll"><table><thead><tr><th>Symbol</th><th>Sector</th><th>Close</th><th>Session move</th><th>Watchlist</th><th>Compare</th></tr></thead>
-      <tbody>{visible.map(q=><tr key={q.symbol}><td><button className="link" onClick={()=>onOpen(q.symbol)}>{q.symbol}</button></td><td>{q.sector}</td><td>{money(q.close)}</td><td className={q.change==null?"":q.change>=0?"positive":"negative"}>{pct(q.change)}</td>
+      <div className="table-scroll"><table><thead><tr><th>Symbol</th><th>Sector</th><th>Close</th><th>Session move</th><th>Session</th><th>Watchlist</th><th>Compare</th></tr></thead>
+      <tbody>{visible.map(q=><tr key={q.symbol}><td><button className="link" onClick={()=>onOpen(q.symbol)}>{q.symbol}</button></td><td>{q.sector}</td><td>{money(q.close)}</td><td className={q.change==null?"":q.change>=0?"positive":"negative"}>{pct(q.change)}</td><td>{day(q.session)}</td>
       <td><button aria-label={(favorites.includes(q.symbol)?"Remove ":"Save ")+q.symbol} aria-pressed={favorites.includes(q.symbol)} onClick={()=>onFavorite(q.symbol)}>{favorites.includes(q.symbol)?"Saved":"Save"}</button></td>
       <td><input type="checkbox" aria-label={"Compare "+q.symbol} checked={compare.includes(q.symbol)} disabled={compare.length===2&&!compare.includes(q.symbol)}
       onChange={()=>setCompare(compare.includes(q.symbol)?compare.filter(s=>s!==q.symbol):[...compare,q.symbol])}/></td></tr>)}</tbody></table></div>
@@ -148,7 +198,6 @@ function Market({quotes,favorites,onOpen,onFavorite}:{quotes:Quote[];favorites:s
         {label:compare[0], values:common.map(row=>change(row.Close,common[0].Close)),color:chartColors.primary},
         {label:compare[1], values:common.map(row=>change(secondByDate.get(row.date)!,secondByDate.get(common[0].date)!)),color:chartColors.comparison}]}/> :
       <Message pending={first.data&&second.data?"No shared trading sessions.":"Loading comparison…"}/>}</section>}
-    {portfolio.data?.length ? <section className="panel section"><h2>Saved portfolio allocation</h2><p className="muted">Original 14-stock portfolio universe.</p><Plot type="bar" labels={portfolio.data.map(row=>row.stock)} label="Saved portfolio allocation percentages" series={[{label:"Weight (%)",values:portfolio.data.map(row=>row.weight*100),color:chartColors.comparison}]}/></section> : null}
   </>;
 }
 
@@ -291,74 +340,231 @@ function Funds() {
   </>;
 }
 
-const lessons = [
-  ["Build a budget and emergency fund","List take-home income and track a month of expenses. Separate essentials, debt payments and flexible spending. Choose how many months of essentials your emergency target should cover."],
-  ["Match goals to time horizons","Set a target amount and date for each goal. A near-term goal has less time to recover from a downturn. Diversification reduces dependence on a single company or sector."],
-  ["Read a mutual-fund factsheet","Compare scheme objective, plan type, fees, exit loads and risk. NAV is the value per unit. With a SIP, each scheduled instalment buys units at the applicable NAV."],
-  ["Interpret model results","Compare errors to a previous-close baseline. A backtest depends on its period, rules and costs. SHAP shows how features contributed within a model."],
-];
 
 function Learn() {
-  return <><Heading title="Learn personal finance" desc="Practical foundations for budgeting, investing and evaluating market research."/>
-    <div className="lesson-grid">{lessons.map(([title,copy])=><section className="panel section" key={title}><h2>{title}</h2><p>{copy}</p></section>)}</div><a href="https://investor.sebi.gov.in/moneymatters.html" target="_blank" rel="noreferrer">SEBI investor education</a></>;
+  const groups=Object.keys(lessons);
+  const [category,setCategory]=useState(groups[0]);
+  return <>
+    <Heading title="Learn" desc="Build practical knowledge in personal finance, investing and Indian taxes."/>
+    <div className="tabs" role="group" aria-label="Learning topics">
+      {groups.map(group=><button key={group} aria-pressed={group===category} className={group===category?"active":""}
+        onClick={()=>setCategory(group)}>{group}</button>)}
+    </div>
+    <div className="learning-list" key={category}>
+      {lessons[category].map(([title,paragraphs,sourceTitle,source],index)=><details key={title} className="panel lesson" open={index===0}>
+        <summary>{title}</summary>
+        <div className="lesson-body">{paragraphs.map(paragraph=><p key={paragraph}>{paragraph}</p>)}
+          <a href={source} target="_blank" rel="noreferrer">{sourceTitle}</a></div>
+      </details>)}
+    </div>
+  </>;
 }
 
-const calculators:Record<string,{label:string;fields:[string,string,number,number,number][]}> = {
-  growth:{label:"SIP and lump sum",fields:[["principal","Starting amount (INR)",10000,0,1e12],["monthly","Monthly contribution (INR)",5000,0,1e12],["annual_rate","Assumed annual return (%)",8,-99,100],["years","Years",10,1,100]]},
-  loan:{label:"Loan EMI",fields:[["principal","Loan amount (INR)",500000,0,1e12],["annual_rate","Annual interest rate (%)",9,0,100],["months","Months",60,1,600]]},
-  cagr:{label:"CAGR",fields:[["principal","Starting amount (INR)",10000,0.01,1e12],["end_value","Ending amount (INR)",15000,0,1e12],["years","Years",3,1,100]]},
-  budget:{label:"Monthly budget",fields:[["income","Monthly take-home income (INR)",50000,0,1e12],["essentials","Essential expenses (INR)",20000,0,1e12],["other","Other expenses and debt (INR)",10000,0,1e12],["months","Months to cover",3,1,24]]},
-};
-
+type PlanMetric = {label:string;value:number;unit:"money"|"percent"|"months"};
 function Calculators() {
-  const [kind,setKind]=useState("growth");
-  const [result,setResult]=useState<Record<string,number>>();
+  const [kind,setKind]=useState("budget");
+  const [result,setResult]=useState<PlanMetric[]>();
   const [error,setError]=useState<string>();
+  const [pending,setPending]=useState(false);
+  const tool=planningTools[kind];
+  const groups=[...new Set(Object.values(planningTools).map(item=>item.group))];
+
   async function submit(e:React.FormEvent<HTMLFormElement>) {
-    e.preventDefault();setError(undefined);setResult(undefined);
+    e.preventDefault();
+    setError(undefined); setResult(undefined); setPending(true);
     const values=Object.fromEntries([...new FormData(e.currentTarget)].map(([key,value])=>[key,Number(value)]));
-    try {setResult(kind==="budget"?{"Monthly amount left":values.income-values.essentials-values.other,
-      "Emergency fund target":values.months*values.essentials}:await api<Record<string,number>>("/calculators/"+kind,undefined,values));}
-    catch (err) {setError((err as Error).message);}
+    try {
+      setResult(await api<PlanMetric[]>("/planning/"+kind,undefined,values));
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setPending(false);
+    }
   }
-  return <><Heading title="Finance calculators" desc="Work through scenarios using your own numbers."/><div className="tabs">
-    {Object.entries(calculators).map(([k,value])=><button className={kind===k?"active":""} key={k} onClick={()=>{setKind(k);setResult(undefined);setError(undefined);}}>{value.label}</button>)}</div>
-    <form key={kind} className="panel section" onSubmit={submit}><div className="form-grid">{calculators[kind].fields.map(([key,label,value,min,max])=>
-    <label key={key}>{label}<input name={key} type="number" min={min} max={max} step={key==="months"||key==="years"?1:"any"} defaultValue={value} required/></label>)}</div>
-    <p className="muted">{kind==="growth"?"Assumes a constant effective annual return and month-end contributions. Excludes fees, taxes and inflation.":kind==="loan"?"Assumes a fixed rate and equal monthly payments. Excludes fees.":kind==="cagr"?"Assumes no cash flows between the starting and ending balances.":"Use your essential monthly expenses to estimate the cash target."}</p>
-    <button className="primary">Calculate</button></form>
+
+  return <>
+    <Heading title="Finance calculators" desc="Plan cash flow, debt, savings, retirement and tax scenarios using your own figures."/>
+    <section className="panel section calculator-tools">
+      <label>Calculator<select aria-label="Calculator" value={kind} disabled={pending}
+        onChange={event=>{setKind(event.target.value);setResult(undefined);setError(undefined);}}>
+        {groups.map(group=><optgroup key={group} label={group}>
+          {Object.entries(planningTools).filter(([,item])=>item.group===group)
+            .map(([key,item])=><option key={key} value={key}>{item.title}</option>)}
+        </optgroup>)}
+      </select></label>
+    </section>
+    <form key={kind} className="panel section" onSubmit={submit}>
+      <h2>{tool.title}</h2><p className="muted">{tool.description}</p>
+      <div className="form-grid">{tool.fields.map(([key,label,value,min,max,step])=>
+        <label key={key}>{label}<input name={key} type="number" min={min} max={max}
+          step={step??"any"} defaultValue={value} required/></label>)}</div>
+      <button className="primary" disabled={pending}>{pending?"Calculating…":"Calculate"}</button>
+    </form>
     {error&&<Message error={error}/>}
-    {result&&<div className="metrics">{Object.entries(result).map(([name,value])=><Metric key={name} name={name} value={kind==="cagr"?pct(value/100):money(value)}/>)}</div>}</>;
+    {result&&<div className="metrics" role="status">{result.map(row=>
+      <Metric key={row.label} name={row.label} value={
+        row.unit==="percent"?pct(row.value):row.unit==="months"?fmt(row.value)+" months":money(row.value)
+      }/>)}</div>}
+  </>;
 }
 
-const pages=["Market overview","Stock research","Model performance","Strategy lab","Mutual funds","Learn","Calculators"] as const;
-type Page=typeof pages[number];
-function App() {
-  const [page,setPage]=useState<Page>("Market overview");
-  const [symbol,setSymbol]=useState("TCS");
-  const [favorites,setFavorites]=useState<string[]>(()=>{
-    try {const items=JSON.parse(localStorage.getItem("neural-markets-watchlist")??"[]");return Array.isArray(items)?items.filter(item=>typeof item==="string"):[];} catch {return [];}
-  });
-  const quotes=useData<Quote[]>("/market");
-  const config=useData<{data_mode:string}>("/config");
-  const symbols=quotes.data?.map(q=>q.symbol)??["TCS"];
-  function toggleFavorite(s:string) {
-    const next=favorites.includes(s)?favorites.filter(item=>item!==s):[...favorites,s];
-    setFavorites(next); try {localStorage.setItem("neural-markets-watchlist",JSON.stringify(next));} catch { /* storage unavailable */ }
-  }
-  function navigate(next:Page) {setPage(next);window.scrollTo(0,0);}
-  return <div className="shell">
-    <aside className="sidebar"><a className="brand" href="/" aria-label="Neural Markets home"><span className="brand-mark">N</span><span>Neural Markets<small>NSE research terminal</small></span></a>
-    <nav aria-label="Main navigation">{pages.map(name=><button key={name} className={page===name?"current":""} aria-current={page===name?"page":undefined} onClick={()=>navigate(name)}>{name}</button>)}</nav><a className="api-link" href="/docs" target="_blank" rel="noreferrer">API documentation ↗</a></aside>
-    <main><div className="toolbar"><span className="status-pill">{config.data?.data_mode==="demo"?"Synthetic demonstration data":"NSE · Daily snapshots"}</span>{(page==="Stock research"||page==="Model performance")&&<select aria-label="Research stock" value={symbol} onChange={e=>setSymbol(e.target.value)}>{symbols.map(s=><option key={s}>{s}</option>)}</select>}</div>
-    {page==="Market overview"&&(quotes.data?<Market quotes={quotes.data} favorites={favorites} onFavorite={toggleFavorite} onOpen={s=>{setSymbol(s);navigate("Stock research");}}/>:<><Heading title="Market overview"/><Message error={quotes.error}/></>)}
-    {page==="Stock research"&&<ResearchPage key={symbol} symbol={symbol}/>}
-    {page==="Model performance"&&<Operations symbol={symbol}/>}
-    {page==="Strategy lab"&&<StrategyLab key={quotes.data?"market":"pending"} symbols={symbols} initial={symbol} session={quotes.data?.find(row=>row.symbol===symbol)?.session}/>}
-    {page==="Mutual funds"&&<Funds/>}
-    {page==="Learn"&&<Learn/>}
-    {page==="Calculators"&&<Calculators/>}
-    </main>
+const indiaDate = new Intl.DateTimeFormat("en-IN", {
+  timeZone:"Asia/Kolkata", weekday:"short", day:"numeric", month:"short", year:"numeric",
+});
+const indiaClock = new Intl.DateTimeFormat("en-IN", {
+  timeZone:"Asia/Kolkata", hour:"2-digit", minute:"2-digit", second:"2-digit", hour12:false,
+});
+const indiaPublished = new Intl.DateTimeFormat("en-IN", {
+  timeZone:"Asia/Kolkata", day:"numeric", month:"short", hour:"2-digit", minute:"2-digit",
+});
+const indexNames=["NIFTY 50","SENSEX","BANK NIFTY"];
+type Index = {name:string; close:number|null; change?:number; session?:string; provisional?:boolean};
+
+function MarketStrip({demo}:{demo:boolean}) {
+  const data=useData<Index[]>("/indices",60000);
+  const [now,setNow]=useState(()=>new Date());
+  useEffect(()=>{
+    const timer=window.setInterval(()=>setNow(new Date()),1000);
+    return ()=>window.clearInterval(timer);
+  },[]);
+  return <div className="market-strip" aria-label="Indian market indicators">
+    <time className="market-clock" dateTime={now.toISOString()}>
+      <span>{indiaDate.format(now)}</span><strong>{indiaClock.format(now)} IST</strong>
+    </time>
+    <div className="index-list">{indexNames.map(name=>{
+      const row=data.data?.find(item=>item.name===name);
+      return <div className="index-quote" key={name}>
+        <span>{name}</span>
+        <strong>{row?.close!=null?fmt(row.close):"—"}</strong>
+        <small className={row?.change==null?"":row.change>=0?"positive":"negative"}>{pct(row?.change)}</small>
+        <small className="quote-date">{row?.session?day(row.session):demo?"Demo mode":data.error?"Unavailable":"—"}</small>
+      </div>;
+    })}</div>
   </div>;
 }
+
+function News() {
+  const [period,setPeriod]=useState<"today"|"week">("today");
+  const {data,error}=useData<Article[]>("/market/news?period="+period,600000);
+  return <>
+    <Heading title="Market headlines" desc="Top stories from the Indian financial markets, with links to the original coverage."/>
+    <div className="tabs" role="group" aria-label="Headline period">
+      <button className={period==="today"?"active":""} aria-pressed={period==="today"} onClick={()=>setPeriod("today")}>Today</button>
+      <button className={period==="week"?"active":""} aria-pressed={period==="week"} onClick={()=>setPeriod("week")}>Past 7 days</button>
+    </div>
+    {!data?.length&&<Message error={error} pending={data?"No headlines are available for this period.":"Loading market headlines…"}/>}
+    {data?.length ? <section className="panel section headline-list"><h2>{period==="today"?"Today's highlights":"Weekly highlights"}</h2>
+      {data.map((article,index)=><article className={index===0?"story lead-story":"story"} key={article.url}>
+        <a href={article.url} target="_blank" rel="noreferrer">{article.title}</a>
+        <small>{article.publisher} · {indiaPublished.format(new Date(article.published_at))} IST</small>
+      </article>)}
+      <p className="muted">Headlines from Google News. Publication times are shown in IST.</p>
+    </section>:null}
+  </>;
+}
+
+const pages=[
+  ["home","Home"],["markets","Market overview"],["stocks","Stock research"],["models","Model performance"],
+  ["strategy","Strategy lab"],["funds","Mutual funds"],["news","News"],["learn","Learn"],["calculators","Calculators"],
+] as const;
+type Page=typeof pages[number][0];
+const currentPage=():Page=>pages.find(([id])=>"#"+id===window.location.hash)?.[0]??"home";
+const homeTiles: {page:Page;title:string;description:string}[] = [
+  {page:"markets",title:"Explore the market",description:"Follow 45 NSE companies, daily movers and sector breadth."},
+  {page:"stocks",title:"Research a stock",description:"Review charts, company news, forecasts and model explanations."},
+  {page:"strategy",title:"Test a strategy",description:"Change the rules and costs, then inspect the backtest."},
+  {page:"news",title:"Read market headlines",description:"Catch up on the day's highlights or scan the past week."},
+  {page:"funds",title:"Compare mutual funds",description:"Look up NAV history and AMFI category flows."},
+  {page:"calculators",title:"Plan your finances",description:"Work through savings, credit, retirement and tax scenarios."},
+];
+
+function Logo({hero=false}:{hero?:boolean}) {
+  return <span className={hero?"market-logo market-logo-hero":"market-logo"} aria-hidden="true">
+    <i/><i/><i/>
+  </span>;
+}
+
+function Home({navigate}:{navigate:(page:Page)=>void}) {
+  return <>
+    <section className="home-hero glass">
+      <Logo hero/>
+      <h1>Neural Markets</h1>
+      <p>Research Indian markets, understand forecasts, and work through everyday money decisions in one place.</p>
+      <div className="controls home-actions">
+        <button className="primary" onClick={()=>navigate("markets")}>Explore markets</button>
+        <button onClick={()=>navigate("learn")}>Start learning</button>
+      </div>
+    </section>
+    <section className="home-links" aria-label="What you can do">
+      {homeTiles.map(tile=><button key={tile.page} className="home-tile glass" onClick={()=>navigate(tile.page)}>
+        <strong>{tile.title}<span aria-hidden="true"> ↗</span></strong><span>{tile.description}</span>
+      </button>)}
+    </section>
+  </>;
+}
+
+function App() {
+  const [page,setPage]=useState<Page>(currentPage);
+  const [symbol,setSymbol]=useState("TCS");
+  const [favorites,setFavorites]=useState<string[]>(()=>{
+    try {
+      const items=JSON.parse(localStorage.getItem("neural-markets-watchlist")??"[]");
+      return Array.isArray(items)?items.filter(item=>typeof item==="string"):[];
+    } catch {return [];}
+  });
+  const needsQuotes=["markets","stocks","models","strategy"].includes(page);
+  const quotes=useData<Quote[]>(needsQuotes?"/market":null,180000);
+  const config=useData<{data_mode:string}>("/config");
+  const demo=config.data?.data_mode==="demo";
+  const symbols=quotes.data?.map(q=>q.symbol)??["TCS"];
+  useEffect(()=>{
+    const change=()=>{setPage(currentPage());window.scrollTo({top:0});};
+    window.addEventListener("hashchange",change);
+    return ()=>window.removeEventListener("hashchange",change);
+  },[]);
+
+  function toggleFavorite(s:string) {
+    const next=favorites.includes(s)?favorites.filter(item=>item!==s):[...favorites,s];
+    setFavorites(next);
+    try {localStorage.setItem("neural-markets-watchlist",JSON.stringify(next));} catch { /* storage unavailable */ }
+  }
+
+  function navigate(next:Page) {
+    if (next!==page) window.location.hash=next;
+    setPage(next);
+    window.scrollTo({top:0});
+  }
+
+  return <div className="shell">
+    <header className="site-header">
+      <MarketStrip demo={demo}/>
+      <div className="navigation glass">
+        <a className="brand" href="#home" aria-label="Neural Markets home"><Logo/><span>Neural Markets</span></a>
+        <nav aria-label="Main navigation">{pages.map(([id,name])=><a key={id} href={"#"+id}
+          className={page===id?"current":""} aria-current={page===id?"page":undefined}>{name}</a>)}</nav>
+      </div>
+    </header>
+    <main key={page} className="page-content">
+      {demo&&<p className="notice">Synthetic demonstration data</p>}
+      {(page==="stocks"||page==="models")&&<div className="toolbar">
+        <label>Company<select aria-label="Research stock" value={symbol} onChange={e=>setSymbol(e.target.value)}>
+          {symbols.map(s=><option key={s}>{s}</option>)}
+        </select></label>
+      </div>}
+      {page==="home"&&<Home navigate={navigate}/>}
+      {page==="markets"&&(quotes.data?<Market quotes={quotes.data} favorites={favorites} onFavorite={toggleFavorite}
+        onOpen={s=>{setSymbol(s);navigate("stocks");}}/>:<><Heading title="Market overview"/><Message error={quotes.error}/></>)}
+      {page==="stocks"&&<ResearchPage key={symbol} symbol={symbol}/>}
+      {page==="models"&&<Operations symbol={symbol}/>}
+      {page==="strategy"&&<StrategyLab key={quotes.data?"market":"pending"} symbols={symbols}
+        initial={symbol} session={quotes.data?.find(row=>row.symbol===symbol)?.session}/>}
+      {page==="funds"&&<Funds/>}
+      {page==="news"&&<News/>}
+      {page==="learn"&&<Learn/>}
+      {page==="calculators"&&<Calculators/>}
+    </main>
+    <footer className="site-footer"><a href="/docs" target="_blank" rel="noreferrer">API documentation ↗</a></footer>
+  </div>;
+}
+
 createRoot(document.getElementById("root")!).render(<App/>);
