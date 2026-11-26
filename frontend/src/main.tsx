@@ -3,7 +3,9 @@ import { createRoot } from "react-dom/client";
 import Chart from "chart.js/auto";
 import type { Plugin } from "chart.js";
 import "./style.css";
-import { lessons, planningTools } from "./learning";
+import { planningTools } from "./learning";
+import { LearnPage } from "./LearnPage";
+import { Notes } from "./Notes";
 
 type Quote = {symbol: string; sector: string; close: number | null; change?: number; session?: string; fetched_at?: string; provisional?: boolean};
 type Bar = {date: string; Close: number; Volume: number; RSI: number | null; SMA_20: number | null};
@@ -341,25 +343,6 @@ function Funds() {
 }
 
 
-function Learn() {
-  const groups=Object.keys(lessons);
-  const [category,setCategory]=useState(groups[0]);
-  return <>
-    <Heading title="Learn" desc="Build practical knowledge in personal finance, investing and Indian taxes."/>
-    <div className="tabs" role="group" aria-label="Learning topics">
-      {groups.map(group=><button key={group} aria-pressed={group===category} className={group===category?"active":""}
-        onClick={()=>setCategory(group)}>{group}</button>)}
-    </div>
-    <div className="learning-list" key={category}>
-      {lessons[category].map(([title,paragraphs,sourceTitle,source],index)=><details key={title} className="panel lesson" open={index===0}>
-        <summary>{title}</summary>
-        <div className="lesson-body">{paragraphs.map(paragraph=><p key={paragraph}>{paragraph}</p>)}
-          <a href={source} target="_blank" rel="noreferrer">{sourceTitle}</a></div>
-      </details>)}
-    </div>
-  </>;
-}
-
 type PlanMetric = {label:string;value:number;unit:"money"|"percent"|"months"};
 function Calculators() {
   const [kind,setKind]=useState("budget");
@@ -405,6 +388,7 @@ function Calculators() {
       <Metric key={row.label} name={row.label} value={
         row.unit==="percent"?pct(row.value):row.unit==="months"?fmt(row.value)+" months":money(row.value)
       }/>)}</div>}
+    <Notes scope={"calculator:"+kind} title={tool.title}/>
   </>;
 }
 
@@ -478,27 +462,123 @@ const homeTiles: {page:Page;title:string;description:string}[] = [
   {page:"calculators",title:"Plan your finances",description:"Work through savings, credit, retirement and tax scenarios."},
 ];
 
-function Logo({hero=false}:{hero?:boolean}) {
-  return <span className={hero?"market-logo market-logo-hero":"market-logo"} aria-hidden="true">
-    <i/><i/><i/>
-  </span>;
+function Logo() {
+  return <span className="market-logo" aria-hidden="true"><i/><i/><i/></span>;
 }
 
-function Home({navigate}:{navigate:(page:Page)=>void}) {
-  return <>
-    <section className="home-hero glass">
-      <Logo hero/>
-      <h1>Neural Markets</h1>
-      <p>Research Indian markets, understand forecasts, and work through everyday money decisions in one place.</p>
-      <div className="controls home-actions">
-        <button className="primary" onClick={()=>navigate("markets")}>Explore markets</button>
-        <button onClick={()=>navigate("learn")}>Start learning</button>
+function Navigation({page,navigate}:{page:Page;navigate:(page:Page)=>void}) {
+  const [hovered,setHovered]=useState(false);
+  const [pinned,setPinned]=useState(false);
+  const trigger=useRef<HTMLButtonElement>(null);
+  const region=useRef<HTMLDivElement>(null);
+  const open=hovered||pinned;
+  const title=pages.find(([id])=>id===page)?.[1]??"Home";
+  const quote="Research the market. Compare the evidence. Know your assumptions.";
+
+  useEffect(()=>{setHovered(false);setPinned(false);},[page]);
+  useEffect(()=>{
+    if(!pinned)return;
+    const dismiss=(event:PointerEvent)=>{
+      if(event.target instanceof Node&&!region.current?.contains(event.target)){
+        setPinned(false);
+        setHovered(false);
+      }
+    };
+    document.addEventListener("pointerdown",dismiss);
+    return ()=>document.removeEventListener("pointerdown",dismiss);
+  },[pinned]);
+
+  function close() {
+    setHovered(false);
+    setPinned(false);
+  }
+
+  return <div ref={region} className="navigation glass" data-open={open}
+    onPointerEnter={event=>{if(event.pointerType==="mouse")setHovered(true);}}
+    onPointerLeave={event=>{if(event.pointerType==="mouse")setHovered(false);}}
+    onBlur={event=>{if(!event.currentTarget.contains(event.relatedTarget))setPinned(false);}}
+    onKeyDown={event=>{if(event.key==="Escape"&&open){event.preventDefault();close();trigger.current?.focus();}}}>
+    <div className="navigation-row">
+      <button ref={trigger} className="navigation-trigger" type="button" aria-expanded={open}
+        aria-controls="navigation-options" aria-label={title+" — page navigation"}
+        onClick={()=>{if(pinned){close();}else{setPinned(true);}}}>
+        <Logo/><span>{title}</span><span className="nav-chevron" aria-hidden="true">⌄</span>
+      </button>
+      <div className="nav-quote" aria-hidden={open}>
+        <div className="nav-quote-track"><span>{quote}</span><span aria-hidden="true">{quote}</span></div>
       </div>
+    </div>
+    <div className="navigation-tray glass" inert={!open} aria-hidden={!open}>
+      <nav id="navigation-options" aria-label="Main navigation">
+        {pages.map(([id,name])=><a key={id} href={"#"+id} className={page===id?"current":""}
+          aria-current={page===id?"page":undefined} onClick={event=>{
+            if(event.ctrlKey||event.metaKey||event.shiftKey||event.altKey)return;
+            event.preventDefault();
+            close();
+            navigate(id);
+            window.requestAnimationFrame(()=>document.getElementById("page-content")?.focus({preventScroll:true}));
+          }}>{name}</a>)}
+      </nav>
+    </div>
+  </div>;
+}
+
+const featuredCompanies=["TCS","RELIANCE","HDFCBANK"];
+
+function Home({navigate,onResearch}:{navigate:(page:Page)=>void;onResearch:(symbol:string)=>void}) {
+  const [symbol,setSymbol]=useState(featuredCompanies[0]);
+  const {data,error}=useData<Research>("/stocks/"+symbol+"?sessions=60");
+  const prices=data?.prices??[];
+  const first=prices[0];
+  const last=prices.at(-1);
+  const previous=prices.at(-2);
+  const sessionChange=last&&previous?last.Close/previous.Close-1:null;
+  return <>
+    <section className="research-hero glass" aria-label="Neural Markets research desk">
+      <div className="research-intro">
+        <div className="research-brand"><Logo/><span>Neural Markets</span></div>
+        <h1>The Indian market,<br/> in focus.</h1>
+        <p>Follow the session across 45 NSE companies. Take an idea from price action and headlines to model evidence and a cost-aware backtest.</p>
+        <div className="controls">
+          <button className="primary" onClick={()=>navigate("markets")}>Open market overview</button>
+          <button onClick={()=>navigate("strategy")}>Explore Strategy Lab</button>
+        </div>
+        <dl className="research-coverage">
+          <div><dt>Companies</dt><dd>45</dd></div>
+          <div><dt>Sectors</dt><dd>12</dd></div>
+          <div><dt>Trained models</dt><dd>20</dd></div>
+        </dl>
+      </div>
+      <section className="research-preview" aria-labelledby="featured-research">
+        <div className="section-head">
+          <h2 id="featured-research">On the research desk</h2>
+          <div className="preview-switch" role="group" aria-label="Featured companies">
+            {featuredCompanies.map(company=><button type="button" key={company} aria-pressed={symbol===company}
+              className={symbol===company?"active":""} onClick={()=>setSymbol(company)}>{company}</button>)}
+          </div>
+        </div>
+        <div className="preview-quote">
+          <div><span className="muted">{symbol}{data?" · "+data.sector:""}</span><strong>{money(last?.Close)}</strong></div>
+          <span className={sessionChange==null?"muted":sessionChange>=0?"positive":"negative"}>
+            {sessionChange==null?"—":pct(sessionChange)+" last session"}
+          </span>
+        </div>
+        {last ? <Plot labels={prices.map(row=>day(row.date))} label={symbol+" research preview price history"}
+          series={[{label:"Adjusted close",values:prices.map(row=>row.Close),color:chartColors.primary}]}/>
+          : <Message error={error} pending="Loading the latest saved price history…"/>}
+        <div className="preview-footer">
+          <small>{first&&last?`Adjusted close · ${day(first.date)} to ${day(last.date)}`:"Daily price snapshot"}</small>
+          <button className="link" onClick={()=>onResearch(symbol)}>Research {symbol} <span aria-hidden="true">↗</span></button>
+        </div>
+      </section>
     </section>
-    <section className="home-links" aria-label="What you can do">
-      {homeTiles.map(tile=><button key={tile.page} className="home-tile glass" onClick={()=>navigate(tile.page)}>
-        <strong>{tile.title}<span aria-hidden="true"> ↗</span></strong><span>{tile.description}</span>
-      </button>)}
+    <section className="home-workspace" aria-labelledby="workspace-heading">
+      <h2 id="workspace-heading">Your research workspace</h2>
+      <div className="home-links">
+        {homeTiles.map(tile=><button key={tile.page} className="home-tile glass" onClick={()=>navigate(tile.page)}>
+          <strong>{tile.title}<span aria-hidden="true"> ↗</span></strong><span>{tile.description}</span>
+        </button>)}
+      </div>
     </section>
   </>;
 }
@@ -538,20 +618,16 @@ function App() {
   return <div className="shell">
     <header className="site-header">
       <MarketStrip demo={demo}/>
-      <div className="navigation glass">
-        <a className="brand" href="#home" aria-label="Neural Markets home"><Logo/><span>Neural Markets</span></a>
-        <nav aria-label="Main navigation">{pages.map(([id,name])=><a key={id} href={"#"+id}
-          className={page===id?"current":""} aria-current={page===id?"page":undefined}>{name}</a>)}</nav>
-      </div>
+      <Navigation page={page} navigate={navigate}/>
     </header>
-    <main key={page} className="page-content">
+    <main key={page} id="page-content" tabIndex={-1} className="page-content">
       {demo&&<p className="notice">Synthetic demonstration data</p>}
       {(page==="stocks"||page==="models")&&<div className="toolbar">
         <label>Company<select aria-label="Research stock" value={symbol} onChange={e=>setSymbol(e.target.value)}>
           {symbols.map(s=><option key={s}>{s}</option>)}
         </select></label>
       </div>}
-      {page==="home"&&<Home navigate={navigate}/>}
+      {page==="home"&&<Home navigate={navigate} onResearch={ticker=>{setSymbol(ticker);navigate("stocks");}}/>}
       {page==="markets"&&(quotes.data?<Market quotes={quotes.data} favorites={favorites} onFavorite={toggleFavorite}
         onOpen={s=>{setSymbol(s);navigate("stocks");}}/>:<><Heading title="Market overview"/><Message error={quotes.error}/></>)}
       {page==="stocks"&&<ResearchPage key={symbol} symbol={symbol}/>}
@@ -560,7 +636,7 @@ function App() {
         initial={symbol} session={quotes.data?.find(row=>row.symbol===symbol)?.session}/>}
       {page==="funds"&&<Funds/>}
       {page==="news"&&<News/>}
-      {page==="learn"&&<Learn/>}
+      {page==="learn"&&<LearnPage/>}
       {page==="calculators"&&<Calculators/>}
     </main>
     <footer className="site-footer"><a href="/docs" target="_blank" rel="noreferrer">API documentation ↗</a></footer>
