@@ -5,14 +5,14 @@ x-backend: &backend
   build:
     context: .
     args:
-      MARKET_DATA_MODE: ${MARKET_DATA_MODE:-demo}
+      MARKET_DATA_MODE: ${MARKET_DATA_MODE:-research}
   pull_policy: build
   environment:
     PGHOST: db
     PGDATABASE: neural_markets
     PGUSER: neural
     PGPASSWORD: ${POSTGRES_PASSWORD:-neural-local-dev}
-    MARKET_DATA_MODE: ${MARKET_DATA_MODE:-demo}
+    MARKET_DATA_MODE: ${MARKET_DATA_MODE:-research}
   volumes:
     - ./data:/app/data
     - ./models:/app/models:ro

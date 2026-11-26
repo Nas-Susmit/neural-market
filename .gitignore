@@ -2,12 +2,11 @@
 .venv-windows/
 __pycache__/
 *.py[cod]
-data/forecast_ledger.sqlite3*
 frontend/node_modules/
 frontend/dist/
-data/worker_status.json
-data/forecast-*.log
 .env
+.env.*
+!.env.example
 data/
 models/
 *.zip
