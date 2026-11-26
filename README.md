@@ -1,13 +1,14 @@
 # Neural Markets
 
-Neural Markets is a full-stack NSE research terminal for **20 companies across nine sectors**. It brings together daily price history, forecasts, walk-forward backtests, SHAP explanations, company news, mutual-fund research, and personal-finance tools.
+Neural Markets is a full-stack NSE research terminal for **45 companies across 12 sectors**. It brings together Indian market breadth, price history, forecasts, walk-forward backtests, SHAP explanations, mutual-fund research, and personal-finance tools.
 
 ## What you can do
 
-- **Market overview and stock research** cover price and volume history, RSI, saved watchlists, side-by-side comparisons, news, and a next-session forecast preview.
+- **Market overview and stock research** cover gainers, losers, largest moves, sector breadth, history, RSI, watchlists, company news, and forecast previews for trained stocks.
+- **Home and market news** provide a top navigation bar, an IST clock, benchmark quotes, and day and week headline views.
 - **Model performance** shows time-stamped forecasts, the previous-close baseline, actual closes when available, historical test metrics, and versioned training runs.
 - **Strategy Lab** lets you choose a date range, signal threshold, and trading costs, then inspect or export the equity curve, drawdown, trade log, and run settings.
-- **Mutual funds, Learn, and Calculators** cover NAV history, AMFI category flows, personal-finance lessons, SIP, EMI, CAGR, and monthly budgeting.
+- **Mutual funds, Learn, and Calculators** cover NAV history, AMFI category flows, detailed financial education, and 17 calculators for budgeting, loans, investing, retirement, insurance, rental yield, and tax scenarios.
 
 ## Architecture
 
@@ -19,7 +20,7 @@ Neural Markets is a full-stack NSE research terminal for **20 companies across n
 | PostgreSQL or SQLite | PostgreSQL in Docker Compose and SQLite for a standalone local API |
 | Streamlit | Original research dashboard and finance tools |
 
-The UI reads saved daily snapshots. Training and forecast issuance run separately from page loads. The current market view uses daily NSE bars with source dates.
+Market Overview ranks stocks with valid marks from the same reported session. Sector moves are equal-weight averages for the tracked universe. Market breadth compares advancers and decliners. Benchmark and intraday marks come from Yahoo Finance and show their source session. The model pipeline uses completed bars separately from the market board.
 
 ## Run locally on Windows
 
@@ -31,7 +32,7 @@ py -3.13 -m venv .venv-windows
 npm.cmd --prefix frontend ci
 ```
 
-A fresh checkout includes the source and dependency files. Generate model artifacts and price snapshots before opening research mode. Run the full training job for all 20 companies, or use `--stocks TCS` for a first run with one company.
+A fresh checkout includes the source and dependency files. Generate model artifacts and price snapshots before opening research mode. Run the full training job for all 45 companies, or use `--stocks TCS` for a first run with one company.
 
 ```cmd
 .venv-windows\Scripts\python.exe main.py
@@ -51,7 +52,7 @@ Open [the research terminal](http://127.0.0.1:5173) or [the API documentation](h
 
 ### Forecast worker and original dashboard
 
-The local worker covers all 20 companies by default. Use `--stocks TCS INFY` to limit a run. With `--watch`, it checks for published daily bars during its weekday post-close window.
+The local worker refreshes prices for all 45 companies by default and issues forecasts for trained symbols. Use `--stocks TCS INFY` to limit a run. With `--watch`, it checks for published daily bars during its weekday post-close window.
 
 ```cmd
 .venv-windows\Scripts\python.exe forecast_job.py --watch
@@ -93,7 +94,7 @@ Strategy Lab uses rolling XGBoost signals based on prior sessions. Simulated tra
 
 ## Data and verification
 
-Stock histories come from Yahoo Finance via yfinance. Scheme NAV history comes from [MFAPI.in](https://www.mfapi.in/docs/), and subscriptions and redemptions come from [AMFI monthly reports](https://www.amfiindia.com/research-information/amfi-monthly). Fund flows are category totals, and each NAV and market snapshot carries its source date.
+Stock histories and benchmark marks come from Yahoo Finance via yfinance. Indian market headlines link to original coverage via Google News. Tax calculators apply assumptions entered by the user and the Learn section links to official guidance. Scheme NAV history comes from [MFAPI.in](https://www.mfapi.in/docs/), and subscriptions and redemptions come from [AMFI monthly reports](https://www.amfiindia.com/research-information/amfi-monthly). Fund flows are category totals, and each NAV and market snapshot carries its source date.
 
 Generated snapshots, model weights, databases, logs, and environment values stay local. The release workflow compiles the React build and runs Python tests, including the PostgreSQL migration test against an isolated service.
 
@@ -102,3 +103,7 @@ Generated snapshots, model weights, databases, logs, and environment values stay
 npm.cmd --prefix frontend run build
 docker compose config --quiet
 ```
+
+## License
+
+[MIT](LICENSE)
