@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import Chart from "chart.js/auto";
+import type { Plugin } from "chart.js";
 import "./style.css";
 
 type Quote = {symbol: string; sector: string; close: number | null; change?: number; session?: string; fetched_at?: string};
@@ -49,19 +50,41 @@ function Message({error, pending = "Loading…"}:{error?:string;pending?:string}
   return <p className={error ? "notice error" : "notice"} role={error ? "alert" : "status"}>{error ?? pending}</p>;
 }
 
+const chartColors = {
+  primary: "#18573f",
+  comparison: "#2f4d85",
+  oscillator: "#724968",
+  loss: "#9d302d",
+  ink: "#2d271e",
+  ticks: "#60574a",
+  grid: "#e8e0d2",
+} as const;
+
+const paperChart: Plugin = {
+  id: "paper-background",
+  beforeDraw({ctx, width, height}) {
+    ctx.save();
+    ctx.globalCompositeOperation = "destination-over";
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, width, height);
+    ctx.restore();
+  },
+};
+
+
 function Plot({labels,series,label,type="line"}:{labels:string[];series:{label:string;values:(number|null)[];color:string}[];label:string;type?:"line"|"bar"}) {
   const canvas=useRef<HTMLCanvasElement>(null);
   useEffect(() => {
     if (!canvas.current || !labels.length) return;
     const chart = new Chart(canvas.current,{
-      type,data:{labels,datasets:series.map(item=>({
+      type, plugins:[paperChart], data:{labels,datasets:series.map(item=>({
         label:item.label,data:item.values,borderColor:item.color,backgroundColor:item.color,
         pointRadius:0,tension:0.16,borderWidth:2,
       }))},
       options:{responsive:true,maintainAspectRatio:false,animation:false,interaction:{mode:"index",intersect:false},
-        scales:{x:{ticks:{color:"#91a1b4",maxTicksLimit:8},grid:{display:false}},
-                y:{ticks:{color:"#91a1b4"},grid:{color:"#253142"}}},
-        plugins:{legend:{display:series.length>1,labels:{color:"#d0dce8",usePointStyle:true}}}},
+        scales:{x:{ticks:{color:chartColors.ticks,maxTicksLimit:8},grid:{display:false}},
+                y:{ticks:{color:chartColors.ticks},grid:{color:chartColors.grid}}},
+        plugins:{legend:{display:series.length>1,labels:{color:chartColors.ink,usePointStyle:true}}}},
     });
     return () => chart.destroy();
   },[labels,series,type]);
@@ -78,8 +101,8 @@ function Heading({title,desc}:{title:string;desc?:string}) {
 
 function EquityPlot({rows}:{rows:Equity[]}) {
   return <Plot labels={rows.map(row=>day(row.date))} label="Strategy and buy-and-hold equity chart" series={[
-    {label:"XGBoost strategy",values:rows.map(row=>row.Strategy),color:"#a9ee75"},
-    {label:"Buy and hold",values:rows.map(row=>row["Buy and hold"]),color:"#70a4ff"},
+    {label:"XGBoost strategy",values:rows.map(row=>row.Strategy),color:chartColors.primary},
+    {label:"Buy and hold",values:rows.map(row=>row["Buy and hold"]),color:chartColors.comparison},
   ]}/>;
 }
 
@@ -122,10 +145,10 @@ function Market({quotes,favorites,onOpen,onFavorite}:{quotes:Quote[];favorites:s
     {compare.length===2&&<section className="panel section"><h2>{compare.join(" vs ")}</h2><p className="muted">Percentage change from the first shared session.</p>
     {first.error||second.error ? <Message error={first.error??second.error}/> : common.length>0 ?
       <Plot labels={common.map(row=>day(row.date))} label="Normalized stock comparison" series={[
-        {label:compare[0], values:common.map(row=>change(row.Close,common[0].Close)),color:"#a9ee75"},
-        {label:compare[1], values:common.map(row=>change(secondByDate.get(row.date)!,secondByDate.get(common[0].date)!)),color:"#70a4ff"}]}/> :
+        {label:compare[0], values:common.map(row=>change(row.Close,common[0].Close)),color:chartColors.primary},
+        {label:compare[1], values:common.map(row=>change(secondByDate.get(row.date)!,secondByDate.get(common[0].date)!)),color:chartColors.comparison}]}/> :
       <Message pending={first.data&&second.data?"No shared trading sessions.":"Loading comparison…"}/>}</section>}
-    {portfolio.data?.length ? <section className="panel section"><h2>Saved portfolio allocation</h2><p className="muted">Original 14-stock portfolio universe.</p><Plot type="bar" labels={portfolio.data.map(row=>row.stock)} label="Saved portfolio allocation percentages" series={[{label:"Weight (%)",values:portfolio.data.map(row=>row.weight*100),color:"#70a4ff"}]}/></section> : null}
+    {portfolio.data?.length ? <section className="panel section"><h2>Saved portfolio allocation</h2><p className="muted">Original 14-stock portfolio universe.</p><Plot type="bar" labels={portfolio.data.map(row=>row.stock)} label="Saved portfolio allocation percentages" series={[{label:"Weight (%)",values:portfolio.data.map(row=>row.weight*100),color:chartColors.comparison}]}/></section> : null}
   </>;
 }
 
@@ -139,8 +162,8 @@ function Ledger({symbol}:{symbol:string}) {
   return <>
     <div className="metrics"><Metric name="Scored" value={String(scored.length)}/><Metric name="Pending" value={String(rows.length-scored.length)}/><Metric name="Model MAE" value={scored.length?money(mean(scored,modelError)):"—"}/><Metric name="Last-close MAE" value={scored.length?money(mean(scored,baseError)):"—"}/></div>
     {scored.length>0&&<section className="panel section"><h2>Rolling absolute error</h2><Plot labels={scored.map(r=>day(r.target_session))} label="20-session rolling mean absolute error" series={[
-      {label:"Model",values:scored.map((_,i)=>mean(scored.slice(Math.max(0,i-19),i+1),modelError)),color:"#a9ee75"},
-      {label:"Last close",values:scored.map((_,i)=>mean(scored.slice(Math.max(0,i-19),i+1),baseError)),color:"#70a4ff"}]}/></section>}
+      {label:"Model",values:scored.map((_,i)=>mean(scored.slice(Math.max(0,i-19),i+1),modelError)),color:chartColors.primary},
+      {label:"Last close",values:scored.map((_,i)=>mean(scored.slice(Math.max(0,i-19),i+1),baseError)),color:chartColors.comparison}]}/></section>}
     <section className="panel section"><h2>Forecast ledger</h2>{rows.length===0 ? <Message pending="The first record appears after a successful post-close run."/> :
     <div className="table-scroll"><table><thead><tr><th>Origin</th><th>Issued (IST)</th><th>Target</th><th>Forecast</th><th>Baseline</th><th>Actual</th><th>Model</th></tr></thead>
     <tbody>{rows.map(r=><tr key={r.origin_session}><td>{r.origin_session}</td><td>{r.issued_at.replace("T"," ").slice(0,19)}</td><td>{r.target_session??"Pending"}</td><td>{money(r.forecast)}</td><td>{money(r.baseline)}</td><td>{money(r.actual)}</td><td className="mono" title={r.model_version}>{r.serving_policy==="last_close"?"Baseline · ":""}{r.model_version.slice(0,8)}</td></tr>)}</tbody></table></div>}</section>
@@ -163,9 +186,9 @@ function ResearchPage({symbol}:{symbol:string}) {
     <div className="metrics"><Metric name="Last saved close" value={money(p.at(-1)?.Close)} detail={day(p.at(-1)?.date)}/><Metric name="Session move" value={p.length>1?pct(p.at(-1)!.Close/p.at(-2)!.Close-1):"—"}/><Metric name="Model trained" value={day(r.model?.trained_at)} detail={r.model?.run.slice(0,12)}/><Metric name="Snapshot fetched" value={day(r.fetched_at)}/></div>
     <div className="tabs" role="group" aria-label="Research views">{["Price","Forecasts","Evaluation","Backtest","SHAP","News"].map(t=><button key={t} className={t===tab?"active":""} onClick={()=>setTab(t)}>{t}</button>)}</div>
     {tab==="Price"&&<><section className="panel section"><div className="section-head"><h2>Adjusted close</h2><select aria-label="Price history sessions" value={sessions} onChange={e=>setSessions(+e.target.value)}>{[60,120,250,500,1250].map(s=><option key={s} value={s}>{s} sessions</option>)}</select></div>
-    <Plot labels={p.map(row=>day(row.date))} label="Stock price history" series={[{label:"Close",values:p.map(row=>row.Close),color:"#a9ee75"},{label:"20-session average",values:p.map(row=>row.SMA_20),color:"#70a4ff"}]}/></section>
-    <section className="panel section"><h2>Trading volume</h2><Plot type="bar" labels={p.map(row=>day(row.date))} label="Shares traded per session" series={[{label:"Volume",values:p.map(row=>row.Volume),color:"#70a4ff"}]}/></section>
-    <section className="panel section"><h2>14-session RSI</h2><Plot labels={p.map(row=>day(row.date))} label="Relative strength index" series={[{label:"RSI",values:p.map(row=>row.RSI),color:"#d6a8ff"}]}/></section></>}
+    <Plot labels={p.map(row=>day(row.date))} label="Stock price history" series={[{label:"Close",values:p.map(row=>row.Close),color:chartColors.primary},{label:"20-session average",values:p.map(row=>row.SMA_20),color:chartColors.comparison}]}/></section>
+    <section className="panel section"><h2>Trading volume</h2><Plot type="bar" labels={p.map(row=>day(row.date))} label="Shares traded per session" series={[{label:"Volume",values:p.map(row=>row.Volume),color:chartColors.comparison}]}/></section>
+    <section className="panel section"><h2>14-session RSI</h2><Plot labels={p.map(row=>day(row.date))} label="Relative strength index" series={[{label:"RSI",values:p.map(row=>row.RSI),color:chartColors.oscillator}]}/></section></>}
     {tab==="Forecasts"&&<><section className="panel section"><div className="section-head"><h2>Next-session preview</h2><button onClick={()=>setShowPreview(!showPreview)}>{showPreview?"Hide preview":"Calculate preview"}</button></div>{showPreview&&(preview.data?<p>{money(preview.data.price)} · {preview.data.serving_policy.replaceAll("_"," ")} · uses {preview.data.origin_session} close</p>:<Message error={preview.error}/>)}</section><Ledger symbol={symbol}/></>}
     {tab==="Evaluation"&&<section className="panel section"><h2>Held-out evaluation</h2>{r.model?<div className="table-scroll"><table><thead><tr><th>Forecast</th><th>MAE (INR)</th><th>MAPE (%)</th></tr></thead><tbody>{Object.entries(r.model.metrics).map(([name,m])=><tr key={name}><td>{name}</td><td>{fmt(m["MAE (INR)"])}</td><td>{fmt(m["MAPE (%)"])}</td></tr>)}</tbody></table></div>:<Message pending="No saved evaluation."/>}</section>}
     {tab==="Backtest"&&<section className="panel section"><h2>Saved walk-forward backtest</h2><EquityPlot rows={r.backtest}/>{r.backtest.length>0&&<button onClick={()=>download(symbol+"-backtest.json",r.backtest)}>Download backtest</button>}</section>}
@@ -233,7 +256,7 @@ function StrategyLab({symbols,initial,session}:{symbols:string[];initial:string;
     {result&&<>
       <div className="metrics">{Object.entries(result.metrics).map(([name,value])=><Metric key={name} name={name} value={name==="Trades"||name==="Sharpe ratio"?fmt(value):pct(value)}/>)}</div>
       <section className="panel section"><div className="section-head"><h2>Equity curve</h2><button onClick={()=>download(String(result.assumptions.symbol)+"-strategy.json",result)}>Download run and assumptions</button></div><EquityPlot rows={result.sessions}/></section>
-      <section className="panel section"><h2>Strategy drawdown (%)</h2><Plot labels={result.sessions.map(r=>day(r.date))} label="Strategy drawdown in percent" series={[{label:"Drawdown",values:result.sessions.map(r=>(r.drawdown??0)*100),color:"#ff8a90"}]}/></section>
+      <section className="panel section"><h2>Strategy drawdown (%)</h2><Plot labels={result.sessions.map(r=>day(r.date))} label="Strategy drawdown in percent" series={[{label:"Drawdown",values:result.sessions.map(r=>(r.drawdown??0)*100),color:chartColors.loss}]}/></section>
       <section className="panel section"><h2>Trade log</h2><div className="table-scroll"><table><thead><tr><th>Session</th><th>Signal (%)</th><th>Open</th><th>Close</th><th>Equity</th></tr></thead><tbody>{result.sessions.filter(r=>r.entered).map(r=><tr key={r.date}><td>{day(r.date)}</td><td>{fmt(r.signal_pct??0)}</td><td>{money(r.open)}</td><td>{money(r.close)}</td><td>{money(r.Strategy)}</td></tr>)}</tbody></table></div>
       {!result.sessions.some(r=>r.entered)&&<Message pending="No trades met this threshold."/>}</section>
     </>}
@@ -262,7 +285,7 @@ function Funds() {
     {catalog.data ? catalog.data.length>0 ? <label className="scheme">Select a scheme<select value={catalog.data.some(r=>r.code===code)?code:""} onChange={e=>setCode(+e.target.value)}><option value="" disabled>Choose a scheme</option>{catalog.data.map(r=><option key={r.code} value={r.code}>{r.name}</option>)}</select></label> : <Message pending="No matching schemes."/> : <Message error={catalog.error}/>}</section>
     {data.data&&latest?<><div className="metrics"><Metric name="Latest NAV" value={money(latest.NAV)} detail={day(latest.date)}/>{[1,6,12].map(m=><Metric key={m} name={m+"-month NAV change"} value={pct(past(m))}/>)}</div>
     <section className="panel section"><div className="section-head"><div><h2>{data.data.scheme.scheme_name}</h2><p className="muted">{data.data.scheme.scheme_category}</p></div><select aria-label="NAV history period" value={years} onChange={e=>setYears(+e.target.value)}>{[1,3,5].map(y=><option key={y} value={y}>{y} year{y>1?"s":""}</option>)}</select></div>
-    <Plot labels={shown.map(r=>day(r.date))} label="Fund NAV history" series={[{label:"NAV",values:shown.map(r=>r.NAV),color:"#a9ee75"}]}/><p className="muted">MFAPI.in · NAV changes may exclude cash distributions.</p></section></>:code>0&&<Message error={data.error}/>}
+    <Plot labels={shown.map(r=>day(r.date))} label="Fund NAV history" series={[{label:"NAV",values:shown.map(r=>r.NAV),color:chartColors.primary}]}/><p className="muted">MFAPI.in · NAV changes may exclude cash distributions.</p></section></>:code>0&&<Message error={data.error}/>}
     <section className="panel section"><div className="section-head"><h2>Subscriptions and redemptions</h2><button onClick={()=>setShowFlows(!showFlows)}>{showFlows?"Hide report":"Load AMFI flows"}</button></div>
     {showFlows&&(flows.data?<><p>{flows.data.period} · INR crore by category</p><div className="table-scroll"><table><thead><tr>{["Category","Subscriptions","Redemptions","Net flows"].map(k=><th key={k}>{k}</th>)}</tr></thead><tbody>{flows.data.categories.map((row,i)=><tr key={i}>{["Category","Subscriptions","Redemptions","Net flows"].map(k=><td key={k}>{typeof row[k]==="number"?fmt(row[k] as number):row[k]}</td>)}</tr>)}</tbody></table></div><a href={flows.data.source}>Source report</a></>:<Message error={flows.error}/>)}</section>
   </>;

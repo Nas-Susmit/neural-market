@@ -20,8 +20,10 @@ def explain_prediction(model, last_sequence, feature_names, unit="INR"):
     top_features = [f"{item['feature']} (lag {item['lag']})" for item in results]
     top_values = [item["value"] for item in results]
 
-    fig, ax = plt.subplots(figsize=(10, 6))
-    ax.barh(top_features, top_values, color='skyblue')
+    fig, ax = plt.subplots(figsize=(10, 6), facecolor="white")
+    colors = ["#18573f" if value >= 0 else "#9d302d" for value in top_values]
+    ax.set_facecolor("white")
+    ax.barh(top_features, top_values, color=colors)
     ax.set_xlabel(f"Contribution ({unit})")
     ax.set_title('Top 10 Feature Impacts')
     ax.axvline(x=0, color='gray', linestyle='--')

@@ -44,12 +44,13 @@ def plot_prices(prices, features):
     chart = go.Figure(go.Candlestick(
         x=prices.index, open=prices.Open, high=prices.High, low=prices.Low,
         close=prices.Close, name="Daily price",
-        increasing_line_color="#00897b", decreasing_line_color="#cc5262",
+        increasing_line_color="#18573f", decreasing_line_color="#9d302d",
     ))
     chart.add_scatter(x=features.index, y=features.SMA_20, name="20-session average",
-                      line={"color": "#6b71db", "width": 2})
+                      line={"color": "#2f4d85", "width": 2})
     chart.update_layout(
-        height=470, margin={"l": 12, "r": 12, "t": 24, "b": 16},
+        paper_bgcolor="#ffffff", plot_bgcolor="#ffffff", font_color="#191714",
+        yaxis_gridcolor="#e8e0d2", height=470, margin={"l": 12, "r": 12, "t": 24, "b": 16},
         xaxis_rangeslider_visible=False, hovermode="x unified",
         yaxis_title="Adjusted price (INR)", legend={"orientation": "h"},
     )
